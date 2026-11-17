@@ -82,6 +82,53 @@ const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 const MIN_RETRY_BUDGET_MS = 90_000;
 const RETRY_BACKOFF_MS = 3_000;
 
+export interface ProxyConfig {
+  /** Chromium's --proxy-server value: scheme://host:port, never the credentials. */
+  server: string;
+  username?: string;
+  password?: string;
+}
+
+/**
+ * Optional outbound proxy for the bank sites (PROXY_URL), e.g. an Israeli
+ * residential proxy when the scrape runs on a cloud IP the card companies
+ * block. `http://user:pass@host:port`; http, https and socks5 schemes
+ * (Chromium can't authenticate to a SOCKS proxy, so socks5 must be credential-less).
+ * Returns undefined when unset; throws on a value Chromium couldn't use.
+ */
+export function proxyConfig(raw = process.env.PROXY_URL): ProxyConfig | undefined {
+  if (!raw?.trim()) return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error("PROXY_URL is not a valid URL (expected scheme://[user:pass@]host:port)");
+  }
+  const scheme = url.protocol.replace(/:$/, "");
+  if (!["http", "https", "socks5"].includes(scheme) || !url.hostname) {
+    throw new Error("PROXY_URL must be an http://, https:// or socks5:// URL with a host");
+  }
+  const username = decodeURIComponent(url.username);
+  const password = decodeURIComponent(url.password);
+  if (scheme === "socks5" && username) throw new Error("PROXY_URL: Chromium can't authenticate to a SOCKS proxy");
+  return {
+    server: `${scheme}://${url.host}`,
+    ...(username && { username, password }),
+  };
+}
+
+// Read once: a bad value fails the first scrape loudly instead of silently going direct.
+let proxy: ProxyConfig | undefined | null = null;
+function currentProxy() {
+  if (proxy === null) proxy = proxyConfig();
+  return proxy;
+}
+
+/** SCRAPER_SHOW_BROWSER=true opens a visible window (local runs: watch the login, type a one-time code). */
+function defaultHeadless() {
+  return process.env.SCRAPER_SHOW_BROWSER !== "true";
+}
+
 /** The headless user agent with its "HeadlessChrome" token, which many sites block outright, made ordinary. */
 export function desktopUserAgent(ua: string) {
   return ua.replace(/HeadlessChrome/g, "Chrome");
@@ -219,16 +266,22 @@ async function runScrapeOnce(
   companyId: CompanyTypes,
   credentials: Record<string, string>,
   startDate: Date,
-  { headless = true, session, onSession, onLoginSuccess, profileId }: RunScrapeOptions,
+  { headless = defaultHeadless(), session, onSession, onLoginSuccess, profileId }: RunScrapeOptions,
   deadline: number,
   state: { loggedIn: boolean },
 ): Promise<ScrapedAccount[]> {
   const userDataDir = profileDir(profileId);
   if (userDataDir) mkdirSync(userDataDir, { recursive: true });
+  let viaProxy: ProxyConfig | undefined;
+  try {
+    viaProxy = currentProxy();
+  } catch (err) {
+    throw new ApiError("INTERNAL_ERROR", { internalMessage: (err as Error).message });
+  }
 
   const browser = await puppeteer.launch({
     headless,
-    args: BROWSER_ARGS,
+    args: viaProxy ? [...BROWSER_ARGS, `--proxy-server=${viaProxy.server}`] : BROWSER_ARGS,
     // Drops the "controlled by automated software" switch (and with it navigator.webdriver).
     ignoreDefaultArgs: ["--enable-automation"],
     executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
@@ -253,6 +306,10 @@ async function runScrapeOnce(
       defaultTimeout: NAVIGATION_TIMEOUT_MS,
       preparePage: async (p) => {
         page = p;
+        // Before anything navigates: the proxy's 407 challenge is answered per page.
+        if (viaProxy?.username) {
+          await p.authenticate({ username: viaProxy.username, password: viaProxy.password ?? "" });
+        }
         // An Israeli desktop browser: Hebrew, Jerusalem time. A scraper that
         // sets its own user agent (Cal) overrides this one at login.
         await Promise.all([

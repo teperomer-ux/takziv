@@ -5,3 +5,6 @@ build
 *-firebase-adminsdk-*.json
 service-account*.json
 .profiles
+
+# Output of sync-now.bat --scheduled
+logs/

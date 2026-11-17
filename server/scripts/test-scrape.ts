@@ -20,6 +20,7 @@ import type { BrowserSession } from "../src/browserSession.js";
 import { findConnectionId, loadSession, saveSession } from "../src/connectionRepository.js";
 import type { MappedTransaction, UserMappings } from "../src/transactionMapper.js";
 import { getUserMappings, saveNewTransactions } from "../src/transactionRepository.js";
+import { NoTerminalError, prompt as promptTerminal } from "./terminal.js";
 
 const USAGE = `Usage: npm run scrape:test -- --company <id> [options]
 
@@ -57,47 +58,18 @@ function fail(message: string): never {
 
 const SECRET_FIELDS = new Set(["password", "card6Digits", "otpLongTermToken"]);
 
-/** Reads a line from the terminal; secret input is echoed as '*'. */
-function prompt(label: string, secret: boolean): Promise<string> {
-  const { stdin, stdout } = process;
-  if (!stdin.isTTY) {
+/** The shared prompt, with this script's hint when there is no terminal to hide input in. */
+async function prompt(label: string, secret: boolean): Promise<string> {
+  try {
+    return await promptTerminal(label, secret);
+  } catch (err) {
+    if (!(err instanceof NoTerminalError)) throw err;
     fail(
       "No interactive terminal for the credential prompt.\n" +
         "  Run from PowerShell / Windows Terminal (Git Bash's mintty can't hide input),\n" +
         "  or set TEST_SCRAPE_<FIELD> variables in server/.env.",
     );
   }
-  stdout.write(`${label}: `);
-  stdin.setRawMode(true);
-  stdin.resume();
-  stdin.setEncoding("utf8");
-
-  return new Promise((resolve) => {
-    let value = "";
-    const onData = (chunk: string) => {
-      for (const ch of chunk) {
-        if (ch === "\u0003") {
-          stdout.write("\n");
-          process.exit(130);
-        } else if (ch === "\r" || ch === "\n") {
-          stdin.setRawMode(false);
-          stdin.pause();
-          stdin.off("data", onData);
-          stdout.write("\n");
-          return resolve(value);
-        } else if (ch === "\u007f" || ch === "\b") {
-          if (value) {
-            value = value.slice(0, -1);
-            stdout.write("\b \b");
-          }
-        } else {
-          value += ch;
-          stdout.write(secret ? "*" : ch);
-        }
-      }
-    };
-    stdin.on("data", onData);
-  });
 }
 
 async function readCredentials(companyId: CompanyTypes) {
