@@ -5,7 +5,7 @@ import { chargedIls, isIls, mapScrapedTransactions } from "../src/transactionMap
 import { findContentDuplicates, planDuplicateCleanup, type StoredRow } from "../src/dedupe.js";
 import { syncWindow } from "../src/connectionSync.js";
 import { toConnection } from "../src/connectionRepository.js";
-import { BROWSER_ARGS, desktopUserAgent, isTransientScrapeError } from "../src/scrapeRunner.js";
+import { BROWSER_ARGS, chromeMajor, desktopUserAgent, isTransientScrapeError, userAgentOverride, windowsChromeUserAgent } from "../src/scrapeRunner.js";
 import { ApiError } from "../src/errors.js";
 import type { ScrapedAccount } from "../src/scrapeRunner.js";
 
@@ -192,4 +192,24 @@ test("only network-level failures are retried, never bank answers or timeouts", 
   assert.equal(isTransientScrapeError(new ApiError("BANK_TIMEOUT", { internalMessage: "net::ERR_TIMED_OUT" })), false);
   assert.equal(isTransientScrapeError(new ApiError("BANK_INVALID_CREDENTIALS")), false);
   assert.equal(isTransientScrapeError(new Error("net::ERR_FAILED")), false);
+});
+
+test("the stealth fingerprint is a consistent Hebrew Windows Chrome", () => {
+  assert.ok(BROWSER_ARGS.includes("--no-sandbox"));
+  assert.ok(BROWSER_ARGS.includes("--disable-features=IsolateOrigins,site-per-process"));
+  assert.equal(chromeMajor("HeadlessChrome/148.0.7778.97"), "148");
+  const ua = windowsChromeUserAgent("148");
+  assert.equal(ua, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36");
+  const o = userAgentOverride(ua);
+  assert.equal(o.platform, "Win32");
+  assert.equal(o.userAgentMetadata.platform, "Windows");
+  assert.equal(o.acceptLanguage, "he-IL,he,en-US,en");
+  assert.deepEqual(
+    o.userAgentMetadata.brands.filter((b) => !b.brand.includes("Brand")).map((b) => b.version),
+    ["148", "148"],
+  );
+  // Cal's own Mac user agent gets a Mac platform, not a Linux one.
+  const mac = userAgentOverride("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36");
+  assert.equal(mac.platform, "MacIntel");
+  assert.equal(mac.userAgentMetadata.platformVersion, "10.15.7");
 });

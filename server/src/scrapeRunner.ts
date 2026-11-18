@@ -1,6 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import puppeteer, { type Browser, type Page } from "puppeteer";
+import { addExtra } from "puppeteer-extra";
+import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import {
   createScraper,
   SCRAPERS,
@@ -66,6 +68,9 @@ export const BROWSER_ARGS = [
   "--disable-gpu",
   "--lang=he-IL",
   "--disable-blink-features=AutomationControlled",
+  // Puppeteer merges this with its own --disable-features list.
+  "--disable-features=IsolateOrigins,site-per-process",
+  "--window-size=1920,1080",
   "--disable-extensions",
   "--disable-background-networking",
   "--disable-default-apps",
@@ -75,7 +80,91 @@ export const BROWSER_ARGS = [
 ];
 
 const TIMEZONE = "Asia/Jerusalem";
-const ACCEPT_LANGUAGE = "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7";
+export const ACCEPT_LANGUAGE = "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7";
+/** The same preference as a plain list: Chrome derives the q-values and navigator.languages from it. */
+const LANGUAGE_LIST = "he-IL,he,en-US,en";
+/** Used if the engine's version can't be read. */
+const FALLBACK_CHROME_MAJOR = "120";
+
+/**
+ * Puppeteer with puppeteer-extra-plugin-stealth: patches the headless tells
+ * bot walls look for (navigator.webdriver, missing window.chrome, plugins,
+ * WebGL vendor, permissions, iframe quirks, …). Two of its evasions are
+ * replaced by our own, which know the locale: its user-agent override
+ * hardcodes en-US, and its navigator.languages patch reports ['en-US', 'en']
+ * to a page that was sent a Hebrew Accept-Language.
+ */
+const stealth = StealthPlugin();
+stealth.enabledEvasions.delete("user-agent-override");
+stealth.enabledEvasions.delete("navigator.languages");
+const stealthPuppeteer = addExtra(puppeteer as unknown as Parameters<typeof addExtra>[0]).use(stealth);
+
+/**
+ * A stock Windows 10/11 desktop Chrome user agent. Real Chrome reports only
+ * its major version ("Chrome/140.0.0.0"); `major` should be the engine's own,
+ * so the user agent, the client hints and the JavaScript features agree.
+ */
+export function windowsChromeUserAgent(major = FALLBACK_CHROME_MAJOR) {
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+/** "HeadlessChrome/140.0.7339.80" → "140". */
+export function chromeMajor(version: string) {
+  return /Chrome\/(\d+)/.exec(version)?.[1];
+}
+
+/**
+ * The full CDP user-agent override for `ua`: the header, navigator.userAgent,
+ * navigator.platform, the Sec-CH-UA client hints and navigator.languages, all
+ * telling the same story. page.setUserAgent(ua) alone would leave
+ * navigator.platform and Sec-CH-UA-Platform saying "Linux" under a Windows
+ * user agent, which is exactly what bot walls check.
+ */
+export function userAgentOverride(ua: string, acceptLanguage = LANGUAGE_LIST) {
+  const major = chromeMajor(ua) ?? FALLBACK_CHROME_MAJOR;
+  const fullVersion = /Chrome\/([\d.]+)/.exec(ua)?.[1] ?? `${major}.0.0.0`;
+  const mac = ua.includes("Mac OS X");
+  const linux = !mac && ua.includes("Linux");
+  // Chromium's GREASE brand, ordered by the major version as Chrome does
+  // (components/embedder_support/user_agent_utils.cc).
+  const order = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]][Number(major) % 6];
+  const escaped = [" ", " ", ";"];
+  const brands: { brand: string; version: string }[] = [];
+  brands[order[0]] = { brand: `${escaped[order[0]]}Not${escaped[order[1]]}A${escaped[order[2]]}Brand`, version: "99" };
+  brands[order[1]] = { brand: "Chromium", version: major };
+  brands[order[2]] = { brand: "Google Chrome", version: major };
+  return {
+    userAgent: ua,
+    acceptLanguage,
+    platform: mac ? "MacIntel" : linux ? "Linux x86_64" : "Win32",
+    userAgentMetadata: {
+      brands,
+      fullVersion,
+      platform: mac ? "macOS" : linux ? "Linux" : "Windows",
+      platformVersion: mac ? (/Mac OS X ([\d_]+)/.exec(ua)?.[1] ?? "10_15_7").replace(/_/g, ".") : linux ? "" : "10.0.0",
+      architecture: "x86",
+      model: "",
+      mobile: false,
+    },
+  };
+}
+
+/**
+ * Applies the override, and makes every later page.setUserAgent() call (the
+ * Isracard scraper re-sets the user agent before login, Cal sets its own)
+ * go through it too, so nothing can put the "Linux" platform back.
+ */
+async function applyFingerprint(page: Page, ua: string) {
+  // The page's own CDP session: an override sent on a second session would
+  // be dropped when that session detaches.
+  const client = (page as unknown as { _client(): { send(m: string, p: object): Promise<unknown> } })._client();
+  const set = (userAgent: string) => client.send("Network.setUserAgentOverride", userAgentOverride(userAgent));
+  await set(ua);
+  page.setUserAgent = (async (next: string | { userAgent?: string }) => {
+    const value = typeof next === "string" ? next : next?.userAgent;
+    await set(value || ua);
+  }) as Page["setUserAgent"];
+}
 /** How long browser.close() may take before the Chromium process is killed. */
 const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 /** A retry is only attempted if at least this much of the scrape budget is left. */
@@ -133,6 +222,8 @@ function defaultHeadless() {
 export function desktopUserAgent(ua: string) {
   return ua.replace(/HeadlessChrome/g, "Chrome");
 }
+
+let engineMajor: string | undefined;
 
 /**
  * Network-level failures (connection reset, DNS hiccup, the page's target
@@ -279,7 +370,7 @@ async function runScrapeOnce(
     throw new ApiError("INTERNAL_ERROR", { internalMessage: (err as Error).message });
   }
 
-  const browser = await puppeteer.launch({
+  const browser = await stealthPuppeteer.launch({
     headless,
     args: viaProxy ? [...BROWSER_ARGS, `--proxy-server=${viaProxy.server}`] : BROWSER_ARGS,
     // Drops the "controlled by automated software" switch (and with it navigator.webdriver).
@@ -287,11 +378,13 @@ async function runScrapeOnce(
     executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
     userDataDir,
     env: { ...process.env, TZ: TIMEZONE },
+    defaultViewport: { width: 1920, height: 1080 },
   });
   let timer: NodeJS.Timeout | undefined;
   let probeTimer: NodeJS.Timeout | undefined;
   let loggedIn = false;
-  const userAgent = desktopUserAgent(await browser.userAgent().catch(() => ""));
+  engineMajor ??= chromeMajor(await browser.version().catch(() => ""));
+  const userAgent = windowsChromeUserAgent(engineMajor);
 
   try {
     let page: Page | undefined;
@@ -310,10 +403,10 @@ async function runScrapeOnce(
         if (viaProxy?.username) {
           await p.authenticate({ username: viaProxy.username, password: viaProxy.password ?? "" });
         }
-        // An Israeli desktop browser: Hebrew, Jerusalem time. A scraper that
-        // sets its own user agent (Cal) overrides this one at login.
+        // An Israeli Windows desktop Chrome: Hebrew, Jerusalem time. A scraper
+        // that sets its own user agent (Cal) still gets a matching platform.
         await Promise.all([
-          userAgent && p.setUserAgent(userAgent),
+          applyFingerprint(p, userAgent),
           p.setExtraHTTPHeaders({ "Accept-Language": ACCEPT_LANGUAGE }),
           p.emulateTimezone(TIMEZONE),
         ]).catch((err) => console.warn(JSON.stringify({ event: "page_locale_failed", companyId, error: String(err) })));
