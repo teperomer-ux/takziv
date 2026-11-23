@@ -25,6 +25,8 @@ import { formatDate } from "../utils/formatDate";
 
 interface Props {
   onClose: () => void;
+  /** Open on this screen; omitted = the accounts list when something is connected, else the form. */
+  initialView?: "list" | "form" | null;
 }
 
 const FIELD_META: Record<LoginField, {
@@ -101,7 +103,7 @@ type Phase =
   | { name: "success"; result: BankSyncResult }
   | { name: "error"; message: string };
 
-export default function BankSyncModal({ onClose }: Props) {
+export default function BankSyncModal({ onClose, initialView = null }: Props) {
   const {
     connections,
     connectionsLoaded,
@@ -117,7 +119,7 @@ export default function BankSyncModal({ onClose }: Props) {
   const { settings, updateSettings } = useSettings();
 
   // null = decide from data: the accounts list when something is connected.
-  const [view, setView] = useState<"list" | "form" | null>(null);
+  const [view, setView] = useState<"list" | "form" | null>(initialView);
   const currentView = view ?? (connections.length > 0 ? "list" : "form");
 
   const [companyId, setCompanyId] = useState(INSTITUTIONS[0].id);
@@ -230,7 +232,7 @@ export default function BankSyncModal({ onClose }: Props) {
   const title = currentView === "list" ? "חשבונות מחוברים" : "חיבור חשבון בנק / אשראי";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center px-4">
       {/* Backdrop */}
       <div
         className="absolute inset-0 bg-black/40 backdrop-blur-sm"

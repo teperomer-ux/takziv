@@ -92,9 +92,14 @@ interface BankSyncContextValue {
   /** Same date for every connection; resolves to how many updates failed. */
   setStartDateForAll: (startDate: string) => Promise<number>;
   modalOpen: boolean;
-  openModal: () => void;
+  /** Which screen the modal opens on; null = decide from data (the list when something is connected). */
+  modalView: BankSyncModalView | null;
+  /** Opens the modal; "form" goes straight to adding a new account. */
+  openModal: (view?: BankSyncModalView | unknown) => void;
   closeModal: () => void;
 }
+
+export type BankSyncModalView = "list" | "form";
 
 export const BankSyncContext = createContext<BankSyncContextValue | null>(null);
 
@@ -127,6 +132,7 @@ export function useBankSyncProvider(settings: AppSettings, settingsLoading: bool
   }, []);
   const [notice, setNotice] = useState<SyncNotice | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalView, setModalView] = useState<BankSyncModalView | null>(null);
   const syncingRef = useRef(false);
   const currentSync = useRef<Promise<unknown> | null>(null);
   const autoSyncStarted = useRef(false);
@@ -358,7 +364,12 @@ export function useBankSyncProvider(settings: AppSettings, settingsLoading: bool
     setStartDate,
     setStartDateForAll,
     modalOpen,
-    openModal: useCallback(() => setModalOpen(true), []),
+    modalView,
+    // Also used directly as an onClick handler, so anything but a view name means "decide".
+    openModal: useCallback((view?: BankSyncModalView | unknown) => {
+      setModalView(view === "form" || view === "list" ? view : null);
+      setModalOpen(true);
+    }, []),
     closeModal: useCallback(() => setModalOpen(false), []),
   };
 }

@@ -15,13 +15,16 @@ import {
   Sun,
   Moon,
   Repeat,
+  Loader2,
+  Clock,
+  Unplug,
 } from "lucide-react";
 import { useSettings } from "../hooks/useSettings";
 import { useCategories } from "../hooks/useCategories";
 import { useBankSync } from "../hooks/useBankSync";
 import { clearAllMappings } from "../services/mappingService";
 import { reapplyRulesToHistory, type ReclassifyResult } from "../services/reclassifyService";
-import { connectionState, type ConnectionState } from "../services/bankSyncService";
+import { connectionState, type BankConnection, type ConnectionState } from "../services/bankSyncService";
 import type { CardCompany } from "../services/settingsService";
 import { CONNECTION_STATE_LABELS } from "../constants/bankSyncMessages";
 import { institutionLabel } from "../constants/institutions";
@@ -63,15 +66,17 @@ const SELECT =
 export default function SettingsModal({ open, onClose }: Props) {
   const [tab, setTab] = useState<TabKey>("accounts");
   const { settings, updateSettings } = useSettings();
+  const { modalOpen: bankModalOpen } = useBankSync();
 
   useEffect(() => {
-    if (!open) return;
+    // The bank-sync dialog opened from here sits on top and handles Escape itself.
+    if (!open || bankModalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, bankModalOpen]);
 
   if (!open) return null;
   const dark = settings.theme === "dark";
@@ -134,7 +139,7 @@ export default function SettingsModal({ open, onClose }: Props) {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5">
-          {tab === "accounts" && <AccountsTab onClose={onClose} />}
+          {tab === "accounts" && <AccountsTab />}
           {tab === "billing" && <BillingTab />}
           {tab === "categories" && (
             <div className="space-y-6">
@@ -164,7 +169,7 @@ function formatSyncTime(iso: string): string {
   return new Date(iso).toLocaleString("he-IL", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-function AccountsTab({ onClose }: { onClose: () => void }) {
+function AccountsTab() {
   const { connections, syncingId, isQueued, openModal } = useBankSync();
   const { settings, updateSettings } = useSettings();
   const [profileOpen, setProfileOpen] = useState(false);
@@ -175,11 +180,6 @@ function AccountsTab({ onClose }: { onClose: () => void }) {
     (latest, c) => (c.lastSyncAt && (!latest || c.lastSyncAt > latest) ? c.lastSyncAt : latest),
     null,
   );
-
-  function openSync() {
-    onClose();
-    openModal();
-  }
 
   return (
     <div className="space-y-6">
@@ -196,26 +196,26 @@ function AccountsTab({ onClose }: { onClose: () => void }) {
         {rows.length > 0 && (
           <ul className="mb-3 divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700">
             {rows.map(({ c, state }) => (
-              <li key={c.id} className="flex items-center gap-3 px-3 py-2.5">
-                <span className={`h-2 w-2 shrink-0 rounded-full ${STATE_DOT[state]}`} aria-hidden="true" />
-                <span className="flex-1 min-w-0 text-sm font-medium text-slate-700 dark:text-slate-200 truncate">
-                  {institutionLabel(c.companyId)}
-                </span>
-                <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
-                  {isQueued(c) ? "ממתין בתור" : CONNECTION_STATE_LABELS[state].label}
-                </span>
-              </li>
+              <AccountRow key={c.id} connection={c} state={state} queued={isQueued(c)} />
             ))}
           </ul>
         )}
 
         <button
-          onClick={openSync}
+          onClick={() => openModal("form")}
           className="w-full flex items-center justify-center gap-2 rounded-xl bg-primary text-white px-4 py-3 text-sm font-bold shadow-sm hover:bg-primary/90 active:scale-[0.99] transition-all min-h-[44px]"
         >
-          <RefreshCw className="h-4 w-4" />
-          {connections.length === 0 ? "חיבור חשבון בנק או כרטיס אשראי" : "סנכרון וניהול חשבונות"}
+          <Plus className="h-4 w-4" />
+          הוספת חשבון בנק / אשראי
         </button>
+        {connections.length > 0 && (
+          <button
+            onClick={() => openModal("list")}
+            className="mt-2 w-full text-center text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-primary py-2"
+          >
+            הגדרות מתקדמות: תאריך התחלה וסנכרון כל החשבונות
+          </button>
+        )}
       </section>
 
       <section>
@@ -255,6 +255,111 @@ function AccountsTab({ onClose }: { onClose: () => void }) {
         )}
       </section>
     </div>
+  );
+}
+
+/** One connected account: status, "sync now", and remove with a confirmation step. */
+function AccountRow({ connection: c, state, queued }: { connection: BankConnection; state: ConnectionState; queued: boolean }) {
+  const { syncNow, disconnect, isSyncing, syncingId, openModal } = useBankSync();
+  const [confirming, setConfirming] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const syncing = isSyncing(c);
+  const needsLogin = state === "reauth_required";
+  const label = institutionLabel(c.companyId);
+
+  async function handleRemove() {
+    setRemoving(true);
+    setError(null);
+    try {
+      // Deletes the connection and its encrypted credentials on the server.
+      await disconnect(c.id);
+    } catch {
+      setError("ההסרה נכשלה. בדקו את החיבור לאינטרנט ונסו שוב.");
+      setRemoving(false);
+      setConfirming(false);
+    }
+  }
+
+  return (
+    <li className="px-3 py-2.5">
+      <div className="flex items-center gap-2">
+        <span className={`h-2 w-2 shrink-0 rounded-full ${STATE_DOT[state]}`} aria-hidden="true" />
+        <span className="flex-1 min-w-0">
+          <span className="block text-sm font-medium text-slate-700 dark:text-slate-200 truncate">
+            {label}
+            {c.maskedLogin && <span className="ms-1.5 text-[11px] font-normal text-slate-400" dir="ltr">{c.maskedLogin}</span>}
+          </span>
+          <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+            {queued ? "ממתין בתור" : CONNECTION_STATE_LABELS[state].label}
+            {c.lastSyncAt && !syncing ? ` · ${formatSyncTime(c.lastSyncAt)}` : ""}
+          </span>
+        </span>
+        {!confirming && (
+          <>
+            {needsLogin ? (
+              <button
+                type="button"
+                onClick={() => openModal("form")}
+                className="shrink-0 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 px-2.5 py-1.5 text-xs font-semibold min-h-[36px]"
+              >
+                התחברות מחדש
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void syncNow(c.id)}
+                disabled={syncing || queued || removing}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 px-2.5 py-1.5 text-xs font-semibold hover:bg-teal-100 dark:hover:bg-teal-900/40 disabled:opacity-60 min-h-[36px]"
+                title={syncingId && !syncing && !queued ? "סנכרון אחר פועל — הסנכרון יתווסף לתור" : undefined}
+              >
+                {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : queued ? <Clock className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                {syncing ? "מסנכרן…" : queued ? "בתור" : "סנכרן עכשיו"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => { setConfirming(true); setError(null); }}
+              disabled={syncing || removing}
+              className="shrink-0 inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-40 min-h-[36px]"
+              title={syncing ? "אי אפשר להסיר בזמן סנכרון" : "הסרת החשבון ופרטי ההתחברות השמורים"}
+            >
+              <Unplug className="h-3.5 w-3.5" />
+              הסר חשבון
+            </button>
+          </>
+        )}
+      </div>
+
+      {confirming && (
+        <div className="mt-2 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/50 p-2.5">
+          <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">האם להסיר את החשבון והחיבור?</p>
+          <p className="mt-0.5 text-[11px] text-rose-600/80 dark:text-rose-300/70">
+            פרטי ההתחברות המוצפנים של {label} יימחקו. התנועות שכבר יובאו יישארו באפליקציה.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={handleRemove}
+              disabled={removing}
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 text-white px-3 py-1.5 text-xs font-semibold hover:bg-rose-700 disabled:opacity-60 min-h-[36px]"
+            >
+              {removing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {removing ? "מסיר…" : "הסר"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirming(false)}
+              disabled={removing}
+              className="rounded-lg px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800 min-h-[36px]"
+            >
+              ביטול
+            </button>
+          </div>
+        </div>
+      )}
+      {error && <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400" role="alert">{error}</p>}
+    </li>
   );
 }
 

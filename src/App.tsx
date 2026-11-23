@@ -384,7 +384,7 @@ function AuthenticatedApp({ signOut }: { signOut: () => Promise<void> }) {
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       {/* ── Bank sync modal opened from the header / notices ──── */}
-      {bankSync.modalOpen && <BankSyncModal onClose={bankSync.closeModal} />}
+      {bankSync.modalOpen && <BankSyncModal onClose={bankSync.closeModal} initialView={bankSync.modalView} />}
     </div>
     </IncomeCategoriesContext.Provider>
     </CategoriesContext.Provider>
