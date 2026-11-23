@@ -9,7 +9,6 @@
     "start": "node --env-file-if-exists=.env build/server/src/index.js",
     "dev": "tsc && node --env-file-if-exists=.env build/server/src/index.js",
     "sync:job": "tsc && node --env-file-if-exists=.env build/server/src/syncJob.js",
-    "sync:local": "tsc && node --env-file-if-exists=.env build/server/scripts/local-sync.js",
     "deploy:sync-job": "bash infra/deploy-sync-job.sh",
     "dedupe:tx": "tsc && node --env-file-if-exists=.env build/server/scripts/dedupe-transactions.js",
     "scrape:test": "tsc && node --env-file-if-exists=.env build/server/scripts/test-scrape.js",
