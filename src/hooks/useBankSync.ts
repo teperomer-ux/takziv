@@ -101,6 +101,9 @@ interface BankSyncContextValue {
 
 export type BankSyncModalView = "list" | "form";
 
+/** How often a connect attempt checks the API for its accepted login, as a backup to the live listener. */
+const LOGIN_POLL_MS = 4000;
+
 export const BankSyncContext = createContext<BankSyncContextValue | null>(null);
 
 /** Due for the startup auto-sync: over 24h since the last sync, or a backfill is pending. */
@@ -264,6 +267,21 @@ export function useBankSyncProvider(settings: AppSettings, settingsLoading: bool
       // Run only guarantees CPU while a request is in flight).
       const request = exclusive(async (): Promise<SyncAttempt> => {
         options.onStart?.();
+        // Fallback for the live listener: if it is down or stalled (blocked
+        // WebSocket, flaky network), no snapshot would ever announce the
+        // login and the dialog would wait for the whole fetch. The API list
+        // carries connectAttemptId too, so poll it until the login shows up.
+        const poll = setInterval(async () => {
+          if (loginConfirmed) return clearInterval(poll);
+          try {
+            const found = (await listConnections()).find((c) => c.connectAttemptId === attemptId);
+            if (!found || loginConfirmed) return;
+            if (!liveRef.current) replace(found);
+            attemptWaiters.current.get(attemptId)?.(found);
+          } catch {
+            // Next tick; the request itself still reports a real failure.
+          }
+        }, LOGIN_POLL_MS);
         try {
           const result = await connectAccount(companyId, credentials, startDate, attemptId);
           replace(result.connection);
@@ -278,6 +296,7 @@ export function useBankSyncProvider(settings: AppSettings, settingsLoading: bool
           }
           return { ok: false, error: err };
         } finally {
+          clearInterval(poll);
           attemptWaiters.current.delete(attemptId);
         }
       }, { onQueued: options.onQueued, signal: options.signal }).catch((error: unknown): SyncAttempt => {

@@ -213,3 +213,8 @@ test("the stealth fingerprint is a consistent Hebrew Windows Chrome", () => {
   assert.equal(mac.platform, "MacIntel");
   assert.equal(mac.userAgentMetadata.platformVersion, "10.15.7");
 });
+
+test("the API connection carries its connect attempt id, so the dialog can spot the login without the listener", () => {
+  assert.equal(toConnection("c", { companyId: "max", status: "syncing", loginVerified: true, connectAttemptId: "a-1" }).connectAttemptId, "a-1");
+  assert.equal(toConnection("c", { companyId: "max", status: "active" }).connectAttemptId, null);
+});

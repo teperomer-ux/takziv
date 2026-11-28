@@ -81,6 +81,8 @@ export interface BankConnection {
    * back to it so the settled row is imported. Null when nothing was pending.
    */
   pendingFrom: string | null;
+  /** The connect attempt that last saved this login; lets that attempt's dialog spot it without the live listener. */
+  connectAttemptId: string | null;
 }
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -141,6 +143,7 @@ export function toConnection(id: string, data: FirebaseFirestore.DocumentData, n
     syncedFrom: ymdOrNull(data.syncedFrom),
     sessionSavedAt: (data.sessionSavedAt as Timestamp | null | undefined)?.toDate() ?? null,
     pendingFrom: ymdOrNull(data.pendingFrom),
+    connectAttemptId: typeof data.connectAttemptId === "string" ? data.connectAttemptId : null,
   };
 }
 
